@@ -58,6 +58,8 @@ def _instructions(scopes) -> str:
                    "Apply in SLEEPY, so never say a change is saved")
     if "briefing:read" in scopes:
         can.append("read the latest stored morning briefing")
+    if "news:read" in scopes:
+        can.append("read the recent news feed")
     return (
         "SLEEPY is the user's personal project/to-do assistant. You can: " + "; ".join(can or ["nothing"]) + ". "
         "There is no access to email or server files. "

@@ -269,6 +269,7 @@ button.go{background:#3b6fd4;border-color:#3b6fd4;color:#fff} .err{background:#3
  {% if can_read_notes %}<li>Read and search your notes and project files</li>{% endif %}
  {% if can_propose %}<li>Propose edits, moves and deletes to your notes. Nothing changes until you press Apply in SLEEPY.</li>{% endif %}
  {% if can_briefing %}<li>Read your latest morning briefing</li>{% endif %}
+ {% if can_news %}<li>Read your news feed</li>{% endif %}
 </ul>
 <p class="no">It will not be able to send email or see anything outside what is listed above. Your notes are shared with that app's AI, so only approve apps you trust. You can revoke it at any time.</p>
 {% if error %}<div class="err" role="alert">{{ error }}</div>{% endif %}
@@ -280,6 +281,7 @@ button.go{background:#3b6fd4;border-color:#3b6fd4;color:#fff} .err{background:#3
  {% if can_read_notes %}<div class="check"><input id="n" name="allow_notes" type="checkbox" value="1" checked><label for="n" style="margin:0">Allow reading my notes and project files.</label></div>{% endif %}
  {% if can_propose %}<div class="check"><input id="x" name="allow_propose" type="checkbox" value="1" checked><label for="x" style="margin:0">Allow proposing note edits (I approve each one in SLEEPY).</label></div>{% endif %}
  {% if can_briefing %}<div class="check"><input id="b" name="allow_briefing" type="checkbox" value="1" checked><label for="b" style="margin:0">Allow reading my morning briefing.</label></div>{% endif %}
+ {% if can_news %}<div class="check"><input id="f" name="allow_news" type="checkbox" value="1" checked><label for="f" style="margin:0">Allow reading my news feed.</label></div>{% endif %}
  <div class="row"><button type="submit" name="action" value="deny" formnovalidate>Deny</button><button class="go" type="submit" name="action" value="approve">Approve</button></div>
 </form></main></body></html>"""
 
@@ -293,6 +295,7 @@ def _consent(ctx: dict, error: str | None = None, status: int = 200, username: s
         can_read_notes="corpus:read" in ctx["scopes"],
         can_propose="corpus:propose" in ctx["scopes"],
         can_briefing="briefing:read" in ctx["scopes"],
+        can_news="news:read" in ctx["scopes"],
         hidden=ctx["hidden"], error=error, username=username,
     ), status)
 
@@ -345,7 +348,7 @@ def authorize_post():
 
     # Each non-default capability needs its own ticked box on the consent page.
     gated = {"tasks:write": "allow_write", "corpus:read": "allow_notes", "corpus:propose": "allow_propose",
-             "briefing:read": "allow_briefing"}
+             "briefing:read": "allow_briefing", "news:read": "allow_news"}
     scopes = [s for s in ctx["scopes"] if s not in gated or request.form.get(gated[s]) == "1"]
     if "corpus:propose" in scopes and "corpus:read" not in scopes:
         scopes.remove("corpus:propose")  # can't propose edits to notes the app may not read

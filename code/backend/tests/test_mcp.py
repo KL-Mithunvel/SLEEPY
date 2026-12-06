@@ -160,12 +160,12 @@ def test_tools_list_is_exactly_the_expected_tools(client, mcp_on):
         "get_today", "list_projects", "add_task", "capture", "toggle_task",
         "list_files", "read_file", "grep", "search_corpus",
         "propose_write", "propose_move", "propose_delete",
-        "get_briefing",
+        "get_briefing", "get_news",
     }
     for t in tools:
         assert t["inputSchema"]["additionalProperties"] is False
         assert t["annotations"]["destructiveHint"] is False
-        assert t["annotations"]["readOnlyHint"] is (t["name"] in {"get_today", "list_projects", "list_files", "read_file", "grep", "search_corpus", "get_briefing"})
+        assert t["annotations"]["readOnlyHint"] is (t["name"] in {"get_today", "list_projects", "list_files", "read_file", "grep", "search_corpus", "get_briefing", "get_news"})
 
 
 def test_read_scope_alone_sees_only_read_tools():
@@ -197,7 +197,7 @@ def test_no_direct_write_news_or_briefing_tools_exist():
     # briefing 2026-12-06 (read-only, see test_mcp_briefing.py). What must never exist: a tool that
     # writes directly, sends email, or triggers news/briefing generation.
     forbidden = {"write_file", "move_file", "delete_file", "search", "send_email",
-                 "generate_briefing", "refresh_briefing", "news_watch_trigger"}
+                 "generate_briefing", "refresh_briefing", "news_watch_trigger", "news_click", "news_feedback"}
     assert forbidden.isdisjoint(mcp_tools.TOOLS)
 
 
