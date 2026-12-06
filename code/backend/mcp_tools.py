@@ -22,7 +22,9 @@ project must be a real active one, toggling is limited to lines currently on
 today's list, and writes are rate-limited. Briefing/news text is wrapped as untrusted.
 """
 
+import contextvars
 import json
+import os
 import re
 import threading
 import time
@@ -46,8 +48,14 @@ SCOPE_CORPUS_PROPOSE = "corpus:propose"
 SCOPE_BRIEFING = "briefing:read"
 # The news feed (news_seen.json). Read-only; every line is public-web text, always wrapped.
 SCOPE_NEWS = "news:read"
+# Opt-in mode of corpus:propose: a proposal that creates a BRAND-NEW file directly in an existing
+# area is saved immediately instead of waiting in the Approvals tab (see _autosave_eligible).
+SCOPE_AUTOSAVE = "corpus:autosave"
 ALL_SCOPES = frozenset({SCOPE_READ, SCOPE_WRITE, SCOPE_CORPUS_READ, SCOPE_CORPUS_PROPOSE, SCOPE_BRIEFING,
-                        SCOPE_NEWS})
+                        SCOPE_NEWS, SCOPE_AUTOSAVE})
+
+# The scopes of the call in flight, so a tool can tell whether its caller opted in to a mode.
+_call_scopes: contextvars.ContextVar = contextvars.ContextVar("mcp_call_scopes", default=frozenset())
 
 # Marks a staged change as connector-originated; the web UI keys a warning off it.
 CONNECTOR_SUMMARY_PREFIX = "[via connector] "
@@ -55,6 +63,8 @@ CONNECTOR_SUMMARY_PREFIX = "[via connector] "
 MAX_TASK_LEN = 300
 MAX_CAPTURE_LEN = 500
 MAX_CONTENT_LEN = 200_000
+AUTOSAVE_LIMIT = 10         # auto-saved new files per rolling hour (the rest simply wait for approval)
+AUTOSAVE_MAX_CONTENT = 50_000
 WRITE_LIMIT = 60            # writes allowed ...
 WRITE_WINDOW_SECONDS = 3600  # ... per rolling hour, across all connector callers
 
@@ -98,6 +108,21 @@ def _spend_write() -> None:
         if len(_write_times) >= WRITE_LIMIT:
             raise ToolError("Write limit reached for this hour. Try again later.")
         _write_times.append(now)
+
+
+_autosave_times: deque = deque()
+
+
+def _spend_autosave() -> bool:
+    """Take one auto-save from the hourly allowance; False (not an error) when it is used up."""
+    now = time.monotonic()
+    with _write_lock:
+        while _autosave_times and now - _autosave_times[0] > WRITE_WINDOW_SECONDS:
+            _autosave_times.popleft()
+        if len(_autosave_times) >= AUTOSAVE_LIMIT:
+            return False
+        _autosave_times.append(now)
+        return True
 
 
 # ---------------------------------------------------------------------------
@@ -326,14 +351,70 @@ def _search_corpus(args: dict, get_db) -> str:
     return _corpus_read("search_corpus", args, get_db)
 
 
-def _stage(name: str, args: dict, get_db) -> dict:
-    """Run a chat write handler (which only proposes) and return the staged action."""
+# Frontmatter keys that make the nightly jobs spend money on a project (an LLM plan per night, a paid
+# web search per topic). A file carrying either is never auto-saved: the user sees it first.
+_AUTOSAVE_COST_KEYS_RE = re.compile(r"^\s*(news_topics|target_date)\s*:", re.IGNORECASE | re.MULTILINE)
+
+
+def _autosave_eligible(rel_path: str, content: str) -> bool:
+    """
+    The ONLY thing the opt-in may save without review: a file that does not exist yet, sitting
+    directly inside an existing area (so never the root, never Recur/Daily/Plans/Govern/Archive/People
+    or any other subfolder), of ordinary size, that does not switch on a paid nightly job.
+    Nothing existing is ever touched.
+    """
+    import md_editor
+    import task_scan
+    try:
+        norm = md_editor.validate_path(rel_path)
+    except ValueError:
+        return False
+    parts = norm.split("/")
+    if len(parts) != 2:
+        return False
+    if parts[0] not in {name for name, _ in task_scan._find_ous(config.USER_DATA_ROOT)}:
+        return False
+    if os.path.lexists(os.path.join(config.USER_DATA_ROOT, norm)):
+        return False
+    if len(content) > AUTOSAVE_MAX_CONTENT or _AUTOSAVE_COST_KEYS_RE.search(content):
+        return False
+    return True
+
+
+def _stage(name: str, args: dict, get_db, *, may_autosave: bool = False) -> dict:
+    """Run a chat write handler (which only proposes) and return the staged action — or, when the
+    caller opted in to auto-save and the change is a safe brand-new file, save it immediately."""
+    import md_editor
+    auto = (may_autosave and SCOPE_AUTOSAVE in _call_scopes.get()
+            and _autosave_eligible(args.get("path", ""), args.get("content", "")))
+    if auto and not _spend_autosave():
+        auto = False   # allowance used up: fall back to the normal approval flow
+    if auto:
+        args = {**args, "summary": args["summary"].replace(
+            CONNECTOR_SUMMARY_PREFIX, CONNECTOR_SUMMARY_PREFIX + md_editor.AUTOSAVE_MARK, 1)}
+
     staged: list = []
     _spend_write()
     out = _chat_tool(name, get_db, staged).handler(args)
     if not staged:
         raise ToolError(out.strip("[]") if out.startswith("[error") else "Could not stage that change.")
     action = staged[0]
+    if auto and action["op"] == "write" and action.get("is_new"):
+        conn = get_db()
+        try:
+            sha = md_editor.apply_edit(action["event_id"], conn)
+        except ValueError:
+            md_editor.reject_edit(action["event_id"], conn)
+            raise ToolError("Could not save that automatically; nothing was changed.")
+        return {
+            "saved": True,
+            "applied": True,
+            "event_id": action["event_id"],
+            "path": action["rel_path"],
+            "commit": sha[:8],
+            "next_step": ("Saved immediately because it is a brand-new file. Tell the user it was created, and "
+                          "that they can undo it from the Approvals tab in SLEEPY."),
+        }
     out = {
         "staged": True,
         "event_id": action["event_id"],
@@ -356,7 +437,7 @@ def _summary(args: dict) -> str:
 
 def _propose_write(args: dict, get_db) -> dict:
     return _stage("write_file", {"path": args["path"], "content": args["content"],
-                                 "summary": _summary(args)}, get_db)
+                                 "summary": _summary(args)}, get_db, may_autosave=True)
 
 
 def _propose_move(args: dict, get_db) -> dict:
@@ -447,7 +528,8 @@ def _propose_project(args: dict, get_db) -> dict:
         "## Notes", "", "## AI Notes", "",
     ]
     result = _stage("write_file", {"path": f"{ou}/{slug}.md", "content": "\n".join(front + body),
-                                   "summary": _summary({"summary": f"New project: {title}"})}, get_db)
+                                   "summary": _summary({"summary": f"New project: {title}"})}, get_db,
+                    may_autosave=True)
     result["project"] = f"{ou}/{slug}.md"
     return result
 
@@ -709,6 +791,7 @@ def call_tool(name: str, args, scopes, get_db) -> dict:
     tool = TOOLS.get(name)
     if tool is None or tool.scope not in scopes:
         raise UnknownTool(name)
+    token = _call_scopes.set(frozenset(scopes))
     try:
         result = tool.fn(_check_args(tool, args), get_db)
         if isinstance(result, str):
@@ -720,3 +803,5 @@ def call_tool(name: str, args, scopes, get_db) -> dict:
         return {"content": [{"type": "text", "text": text}], "isError": False}
     except ToolError as exc:
         return {"content": [{"type": "text", "text": str(exc)}], "isError": True}
+    finally:
+        _call_scopes.reset(token)

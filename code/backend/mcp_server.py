@@ -54,8 +54,12 @@ def _instructions(scopes) -> str:
     if "corpus:read" in scopes:
         can.append("list, read and search the user's notes and project files")
     if "corpus:propose" in scopes:
-        can.append("PROPOSE new projects and edits, moves and deletes to notes — these are only staged; the user must press "
-                   "Apply in SLEEPY, so never say a change is saved")
+        can.append("PROPOSE new projects and edits, moves and deletes to notes — these are staged; the user presses "
+                   "Approve in SLEEPY's Approvals tab, so never say a change is saved unless the tool result says saved")
+    if "corpus:autosave" in scopes:
+        can.append("AUTO-SAVE is on: a BRAND-NEW file or project created directly in an existing area is saved IMMEDIATELY with no "
+                   "review, so confirm the area and name with the user before proposing one; anything that "
+                   "touches an existing file still waits for their approval")
     if "briefing:read" in scopes:
         can.append("read the latest stored morning briefing")
     if "news:read" in scopes:

@@ -75,6 +75,21 @@ export const useApprovalsStore = defineStore('approvals', {
       }
     },
 
+    // Take an auto-saved new file back out. Only offered while it is still exactly as saved.
+    async undo(eventId) {
+      if (this.busy[eventId]) return
+      this.busy[eventId] = true
+      try {
+        await apiPost(`/api/ai/approvals/${eventId}/undo`, {})
+        delete this.problems[eventId]
+      } catch (e) {
+        this.problems[eventId] = { message: e.message, stale: e.status === 409 }
+      } finally {
+        delete this.busy[eventId]
+        await this.refresh({ withHistory: true })
+      }
+    },
+
     // Oldest first, so a later card never lands before the earlier one it was built on.
     async approveAll() {
       const queue = [...this.approvableAll].sort((a, b) => a.event_id - b.event_id)

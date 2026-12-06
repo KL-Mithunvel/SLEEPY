@@ -435,13 +435,31 @@ def approvals_history():
         summary = str(p.get("summary", ""))
         if summary.startswith(mcp_tools.CONNECTOR_SUMMARY_PREFIX):
             summary = summary[len(mcp_tools.CONNECTOR_SUMMARY_PREFIX):]
+        autosaved = md_editor.AUTOSAVE_MARK in summary and row["accepted"] == 1
+        summary = summary.replace(md_editor.AUTOSAVE_MARK, "", 1)
         items.append({
             "event_id": row["id"], "op": op, "summary": summary,
+            "autosaved": autosaved,
+            # Undo is only offered while the file is still exactly as it was saved.
+            "undoable": autosaved and md_editor.autosave_undoable(_db(), row["id"]),
             "path": p.get("rel_path") or f"{p.get('src_rel')} -> {p.get('dst_rel')}",
             "status": "applied" if row["accepted"] == 1 else "discarded" if row["accepted"] == 0 else "replaced",
             "at": row["created_at"],
         })
     return jsonify({"history": items})
+
+
+@ai_bp.post("/api/ai/approvals/<int:event_id>/undo")
+@require_perm("ai:edit_md")
+def approvals_undo(event_id: int):
+    """Take an auto-saved brand-new file back out. Web-session only: connector tokens never reach /api/*."""
+    try:
+        sha = md_editor.undo_autosave(event_id, _db())
+    except md_editor.EditConflict as exc:
+        return jsonify({"error": str(exc)}), 409
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 404
+    return jsonify({"undone": True, "sha": sha})
 
 
 @ai_bp.post("/api/ai/edit/<int:event_id>/confirm")

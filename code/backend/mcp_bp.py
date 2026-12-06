@@ -57,7 +57,9 @@ def _gate():
     # all means the MCP Inspector or a curl on this machine. A header, if sent, is
     # still checked for real so the OAuth path can be exercised locally.
     if config.DEV_AUTH_BYPASS and not header:
-        g.mcp_scopes = mcp_tools.ALL_SCOPES
+        # Never auto-save from the unauthenticated dev path: proposals stay staged unless a real
+        # grant ticked it (tests grant it explicitly).
+        g.mcp_scopes = mcp_tools.ALL_SCOPES - {mcp_tools.SCOPE_AUTOSAVE}
         return
     if not header.startswith("Bearer "):
         return _unauthorized(presented=False)

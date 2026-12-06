@@ -154,7 +154,7 @@ def test_protected_resource_metadata_both_paths(client):
         m = client.get(path).get_json()
         assert m["resource"] == RESOURCE
         assert m["authorization_servers"] == ["http://localhost:5000"]
-        assert set(m["scopes_supported"]) == {"tasks:read", "tasks:write", "corpus:read", "corpus:propose", "briefing:read", "news:read"}
+        assert set(m["scopes_supported"]) == {"tasks:read", "tasks:write", "corpus:read", "corpus:propose", "briefing:read", "news:read", "corpus:autosave"}
 
 
 def test_metadata_ignores_spoofed_host_header(client):

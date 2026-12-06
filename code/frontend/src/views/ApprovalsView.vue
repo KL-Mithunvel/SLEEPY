@@ -138,10 +138,24 @@ const STATUS = {
     <h2 v-if="store.history.length" class="approvals-history-title">Recently settled</h2>
     <ul v-if="store.history.length" class="approvals-history">
       <li v-for="h in store.history" :key="h.event_id">
-        <i :class="['bi', 'me-2', STATUS[h.status].icon, STATUS[h.status].cls]"></i>
-        <span class="approvals-history-label">{{ STATUS[h.status].label }}</span>
+        <template v-if="h.autosaved">
+          <i class="bi bi-lightning-charge-fill me-2 text-info"></i>
+          <span class="approvals-history-label">Auto-saved</span>
+        </template>
+        <template v-else>
+          <i :class="['bi', 'me-2', STATUS[h.status].icon, STATUS[h.status].cls]"></i>
+          <span class="approvals-history-label">{{ STATUS[h.status].label }}</span>
+        </template>
         <code class="mx-1">{{ h.path }}</code>
         <span class="text-muted">— {{ h.summary }}</span>
+        <button
+          v-if="h.undoable"
+          class="btn btn-sm btn-outline-secondary ms-2 py-0"
+          style="font-size: 0.72rem;"
+          :disabled="store.busy[h.event_id]"
+          @click="store.undo(h.event_id)"
+        >Undo</button>
+        <div v-if="store.problems[h.event_id]" class="text-danger small mt-1">{{ store.problems[h.event_id].message }}</div>
       </li>
     </ul>
   </div>

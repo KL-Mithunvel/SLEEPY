@@ -856,6 +856,61 @@ def apply_delete(event_id: int, conn: sqlite3.Connection) -> str:
 
 
 # ---------------------------------------------------------------------------
+# Auto-saved new files (connector grant `corpus:autosave`) and their one-tap undo
+#
+# An auto-saved file is a write whose summary carries AUTOSAVE_MARK. The mark is how the
+# Approvals tab recognises it; the undo is only offered while the file on disk is still exactly
+# what was saved, so it can never delete something the user went on to edit.
+# ---------------------------------------------------------------------------
+
+AUTOSAVE_MARK = "[autosaved] "
+
+
+def _autosave_payload(conn: sqlite3.Connection, event_id: int) -> dict | None:
+    """Payload of an APPLIED, brand-new-file, auto-saved write — else None."""
+    row = conn.execute(
+        "SELECT diff FROM ai_events WHERE id = ? AND event_type = 'md_edit' AND accepted = 1 AND voided = 0",
+        (event_id,),
+    ).fetchone()
+    if not row:
+        return None
+    try:
+        payload = json.loads(row["diff"])
+    except (TypeError, ValueError):
+        return None
+    if payload.get("base_hash") is not None or AUTOSAVE_MARK not in str(payload.get("summary", "")):
+        return None
+    return payload
+
+
+def autosave_undoable(conn: sqlite3.Connection, event_id: int) -> bool:
+    """True while the auto-saved file still exists exactly as it was saved."""
+    payload = _autosave_payload(conn, event_id)
+    if payload is None:
+        return False
+    current = _read_current(os.path.join(config.USER_DATA_ROOT, payload["rel_path"]))
+    return current is not None and _content_hash(current) == _content_hash(payload["new_content"])
+
+
+def undo_autosave(event_id: int, conn: sqlite3.Connection) -> str:
+    """Remove an auto-saved new file again (git rm + commit). Returns the commit SHA.
+    Raises ValueError if the event is not an auto-saved write, EditConflict if the file was
+    edited or already removed since."""
+    payload = _autosave_payload(conn, event_id)
+    if payload is None:
+        raise ValueError(f"Event {event_id} is not an auto-saved new file")
+    norm = payload["rel_path"]
+    if not autosave_undoable(conn, event_id):
+        raise EditConflict(
+            f"{norm} was edited or removed after it was auto-saved, so it can't be undone from here — "
+            "delete it from the Projects view if you no longer want it."
+        )
+    summary = str(payload.get("summary", "")).replace(AUTOSAVE_MARK, "").strip()
+    proposal = propose_delete(norm, f"Undo auto-save: {summary}"[:200], conn)
+    return apply_delete(proposal["event_id"], conn)
+
+
+# ---------------------------------------------------------------------------
 # Generic dispatcher — the confirm route doesn't need to know the op ahead
 # of time, just the event_id
 # ---------------------------------------------------------------------------
