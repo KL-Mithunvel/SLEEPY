@@ -54,7 +54,7 @@ def _instructions(scopes) -> str:
     if "corpus:read" in scopes:
         can.append("list, read and search the user's notes and project files")
     if "corpus:propose" in scopes:
-        can.append("PROPOSE edits, moves and deletes to notes — these are only staged; the user must press "
+        can.append("PROPOSE new projects and edits, moves and deletes to notes — these are only staged; the user must press "
                    "Apply in SLEEPY, so never say a change is saved")
     if "briefing:read" in scopes:
         can.append("read the latest stored morning briefing")

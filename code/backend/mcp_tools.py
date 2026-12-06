@@ -362,6 +362,90 @@ def _propose_delete(args: dict, get_db) -> dict:
     return _stage("delete_file", {"path": args["path"], "summary": _summary(args)}, get_db)
 
 
+# --- propose_project ---------------------------------------------------------
+# The model driving this may be steered by hostile text, so every field is validated against the
+# shapes the corpus parsers key off, and the file is generated from a fixed template — the model
+# never supplies raw markdown or frontmatter. It still only STAGES; the user presses Apply.
+
+MAX_NEWS_TOPICS = 5
+_NEWS_TOPIC_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9 .&+'/-]{0,59}")
+_BAD_FIRST_CHARS = "#-*>|`[!"
+
+
+def _plain_prose(raw: str, what: str) -> str:
+    """One line of prose that cannot start a heading, list item, table or code fence."""
+    text = _clean_text(raw, what, forbid_tags=True)
+    if text[0] in _BAD_FIRST_CHARS:
+        raise ToolError(f"{what} must be plain sentences: don't start it with {text[0]!r}")
+    return text
+
+
+def _existing_project_paths(slug: str) -> list[str]:
+    """Any OU (live or Archive/) that already holds <slug>.md — a duplicate under another OU is the
+    exact mistake that once needed hand-cleanup, so refuse rather than create a second copy."""
+    from pathlib import Path
+    hits = []
+    for ou, ou_dir in task_scan._find_ous(config.USER_DATA_ROOT):
+        for rel in (f"{ou}/{slug}.md", f"{ou}/Archive/{slug}.md"):
+            if (Path(config.USER_DATA_ROOT) / rel).exists():
+                hits.append(rel)
+    return hits
+
+
+def _parse_news_topics(raw: str) -> list[str]:
+    topics = []
+    for part in raw.split(","):
+        part = " ".join(part.split())
+        if not part:
+            continue
+        if not _NEWS_TOPIC_RE.fullmatch(part):
+            raise ToolError("news_topics entries must be short plain phrases (letters, numbers, spaces, . & + ' / -)")
+        if part.casefold() not in {t.casefold() for t in topics}:
+            topics.append(part)
+    if len(topics) > MAX_NEWS_TOPICS:
+        raise ToolError(f"At most {MAX_NEWS_TOPICS} news_topics (each one is a paid nightly web search).")
+    return topics
+
+
+def _propose_project(args: dict, get_db) -> dict:
+    ous = [name for name, _ in task_scan._find_ous(config.USER_DATA_ROOT)]
+    ou, slug = args["ou"], args["slug"]
+    if ou not in ous:
+        raise ToolError(("Unknown area (ou). Use one of: " + ", ".join(ous)) if ous else "No areas exist yet.")
+    existing = _existing_project_paths(slug)
+    if existing:
+        raise ToolError(f"A project named {slug!r} already exists ({existing[0]}). Pick another slug or edit that one.")
+
+    title = _plain_prose(args["title"], "title")
+    description = _plain_prose(args["description"], "description") if args.get("description") else ""
+    target = args.get("target_date") or ""
+    if target:
+        try:
+            if date.fromisoformat(target) < date.today():
+                raise ToolError("target_date is in the past")
+        except ValueError:
+            raise ToolError("target_date is not a real date (use YYYY-MM-DD)")
+    topics = _parse_news_topics(args["news_topics"]) if args.get("news_topics") else []
+
+    front = ["---", f"key: {slug}", "status: active", f"started: {date.today().isoformat()}"]
+    if target:
+        front.append(f"target_date: {target}")
+    if topics:
+        front.append("news_topics: [" + ", ".join(topics) + "]")
+    front.append("---")
+    body = [
+        "", f"# {title}", "",
+        "## Goal", "", description or "(to be written)", "",
+        "## Why", "", "", "## Current State", "", "Just created.", "",
+        "## Tasks", "", "", "## Decisions", "", "", "## Open Questions", "", "",
+        "## Notes", "", "## AI Notes", "",
+    ]
+    result = _stage("write_file", {"path": f"{ou}/{slug}.md", "content": "\n".join(front + body),
+                                   "summary": _summary({"summary": f"New project: {title}"})}, get_db)
+    result["project"] = f"{ou}/{slug}.md"
+    return result
+
+
 _PATH_PROP = {"type": "string", "maxLength": 200}
 _SUMMARY_PROP = {"type": "string", "maxLength": 200, "description": "One line: what this change is and why."}
 
@@ -534,6 +618,31 @@ TOOLS: dict[str, Tool] = {t.name: t for t in (
                                      "summary": _SUMMARY_PROP},
                       "required": ["path", "content", "summary"], "additionalProperties": False},
         fn=_propose_write,
+        read_only=False,
+        idempotent=False,
+    ),
+    Tool(
+        name="propose_project",
+        title="Propose a new project",
+        description=("Propose creating a new project file in one of the user's existing areas (ou). Call "
+                     "list_files first to see the areas and list_projects to avoid duplicates; if unsure which area "
+                     "or slug, ask the user. The file is built from SLEEPY's fixed template. This only STAGES it: "
+                     "the user presses Apply in SLEEPY. Never claim it is created. news_topics turns on a paid "
+                     "nightly news search per topic, so only set it when the user asked for news tracking."),
+        scope=SCOPE_CORPUS_PROPOSE,
+        input_schema={"type": "object",
+                      "properties": {
+                          "ou": {"type": "string", "maxLength": 60, "description": "An existing area folder, e.g. VIT."},
+                          "slug": {"type": "string", "pattern": r"[a-z0-9]+(-[a-z0-9]+)*", "maxLength": 60,
+                                   "description": "File name without .md: lowercase words joined by hyphens."},
+                          "title": {"type": "string", "maxLength": 100},
+                          "description": {"type": "string", "maxLength": 1000, "description": "What the project is trying to achieve (becomes ## Goal)."},
+                          "target_date": {"type": "string", "pattern": r"\d{4}-\d{2}-\d{2}", "maxLength": 10,
+                                          "description": "Optional deadline, YYYY-MM-DD, not in the past."},
+                          "news_topics": {"type": "string", "maxLength": 400,
+                                          "description": f"Optional, comma-separated, at most {MAX_NEWS_TOPICS}."}},
+                      "required": ["ou", "slug", "title"], "additionalProperties": False},
+        fn=_propose_project,
         read_only=False,
         idempotent=False,
     ),

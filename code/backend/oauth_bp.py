@@ -267,7 +267,7 @@ button.go{background:#3b6fd4;border-color:#3b6fd4;color:#fff} .err{background:#3
  <li>See today's tasks and your project names</li>
  {% if can_write %}<li>Add tasks, mark tasks done and save quick notes</li>{% endif %}
  {% if can_read_notes %}<li>Read and search your notes and project files</li>{% endif %}
- {% if can_propose %}<li>Propose edits, moves and deletes to your notes. Nothing changes until you press Apply in SLEEPY.</li>{% endif %}
+ {% if can_propose %}<li>Propose new projects and edits, moves and deletes to your notes. Nothing changes until you press Apply in SLEEPY.</li>{% endif %}
  {% if can_briefing %}<li>Read your latest morning briefing</li>{% endif %}
  {% if can_news %}<li>Read your news feed</li>{% endif %}
 </ul>

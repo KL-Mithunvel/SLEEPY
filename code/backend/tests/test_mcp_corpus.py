@@ -23,7 +23,7 @@ def call(client, name, **args):
 
 
 READ_TOOLS = {"list_files", "read_file", "grep", "search_corpus"}
-PROPOSE_TOOLS = {"propose_write", "propose_move", "propose_delete"}
+PROPOSE_TOOLS = {"propose_write", "propose_move", "propose_delete", "propose_project"}
 
 
 # --- scopes ---------------------------------------------------------------

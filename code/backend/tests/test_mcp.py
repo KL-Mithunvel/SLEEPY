@@ -159,7 +159,7 @@ def test_tools_list_is_exactly_the_expected_tools(client, mcp_on):
     assert {t["name"] for t in tools} == {
         "get_today", "list_projects", "add_task", "capture", "toggle_task",
         "list_files", "read_file", "grep", "search_corpus",
-        "propose_write", "propose_move", "propose_delete",
+        "propose_write", "propose_move", "propose_delete", "propose_project",
         "get_briefing", "get_news",
     }
     for t in tools:
