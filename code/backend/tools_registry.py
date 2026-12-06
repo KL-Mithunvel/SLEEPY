@@ -86,6 +86,14 @@ def clean_question(inp: dict) -> dict:
     return {"question": question, "options": options}
 
 
+def _drop_replaced(staged_actions: list, result: dict) -> None:
+    """A newer staged proposal retires older ones for the same file (md_editor, supersede=True);
+    drop their cards from this turn's list so the user is never shown one that can't be applied."""
+    gone = {r["event_id"] for r in result.get("replaces", [])}
+    if gone:
+        staged_actions[:] = [a for a in staged_actions if a.get("event_id") not in gone]
+
+
 def build_tools(conn, staged_actions: list | None = None,
                 questions: list | None = None) -> list[Tool]:
     data_root = config.USER_DATA_ROOT
@@ -266,8 +274,9 @@ def build_tools(conn, staged_actions: list | None = None,
         content = inp["content"]
         summary = inp.get("summary", "")
         try:
-            result = md_editor.propose_edit(file_path, content, summary, conn)
+            result = md_editor.propose_edit(file_path, content, summary, conn, supersede=True)
             if staged_actions is not None:
+                _drop_replaced(staged_actions, result)
                 staged_actions.append(result)
             eid = result.get("event_id", "?")
             return (
@@ -282,8 +291,9 @@ def build_tools(conn, staged_actions: list | None = None,
         dst_path = inp["dst_path"]
         summary = inp.get("summary") or f"Move {src_path} to {dst_path}"
         try:
-            result = md_editor.propose_move(src_path, dst_path, summary, conn)
+            result = md_editor.propose_move(src_path, dst_path, summary, conn, supersede=True)
             if staged_actions is not None:
+                _drop_replaced(staged_actions, result)
                 staged_actions.append(result)
             eid = result.get("event_id", "?")
             return (
@@ -297,8 +307,9 @@ def build_tools(conn, staged_actions: list | None = None,
         file_path = inp["path"]
         summary = inp.get("summary") or f"Delete {file_path}"
         try:
-            result = md_editor.propose_delete(file_path, summary, conn)
+            result = md_editor.propose_delete(file_path, summary, conn, supersede=True)
             if staged_actions is not None:
+                _drop_replaced(staged_actions, result)
                 staged_actions.append(result)
             eid = result.get("event_id", "?")
             return (

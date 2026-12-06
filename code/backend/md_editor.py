@@ -401,14 +401,55 @@ def _get_repo() -> git.Repo:
 
 
 # ---------------------------------------------------------------------------
-# Propose / apply / reject
+# One pending proposal per file
+#
+# Every proposal records the hash of the file it was computed against, so two
+# pending proposals on the same file can never both apply: approving one makes
+# the other stale. Rather than leave a card the user can only discard, a newly
+# STAGED proposal retires the older pending ones that touch the same path
+# (voided=1 — ai_events is never deleted) and says so on its own card.
+# Direct writers (task toggle, capture, nightly jobs) do not pass supersede:
+# they apply immediately and must not silently cancel something the user is
+# still reviewing.
 # ---------------------------------------------------------------------------
+
+_PENDING_TYPES = ("md_edit", "md_move", "md_delete")
+
+
+def _payload_paths(event_type: str, payload: dict) -> set[str]:
+    if event_type == "md_move":
+        return {p for p in (payload.get("src_rel"), payload.get("dst_rel")) if p}
+    return {p for p in (payload.get("rel_path"),) if p}
+
+
+def _overlapping_pending(conn: sqlite3.Connection, paths: set[str]) -> list[dict]:
+    """Unsettled, non-voided proposals touching any of `paths` -> [{event_id, summary}]."""
+    rows = conn.execute(
+        "SELECT id, event_type, diff FROM ai_events "
+        "WHERE event_type IN ('md_edit', 'md_move', 'md_delete') AND accepted IS NULL AND voided = 0"
+    ).fetchall()
+    hits = []
+    for row in rows:
+        try:
+            payload = json.loads(row["diff"])
+        except (TypeError, ValueError):
+            continue
+        if _payload_paths(row["event_type"], payload) & paths:
+            hits.append({"event_id": row["id"], "summary": str(payload.get("summary", ""))[:200]})
+    return hits
+
+
+def _void(conn: sqlite3.Connection, event_ids: list[int]) -> None:
+    for eid in event_ids:
+        conn.execute("UPDATE ai_events SET voided = 1 WHERE id = ? AND accepted IS NULL", (eid,))
+
 
 def propose_edit(
     rel_path: str,
     new_content: str,
     summary: str,
     conn: sqlite3.Connection,
+    supersede: bool = False,
 ) -> dict:
     """
     Validate + dry-run an AI edit:
@@ -453,13 +494,17 @@ def propose_edit(
     # can retrieve everything needed without touching the filesystem again.
     # base_hash records what the file looked like at proposal time so apply_edit
     # can refuse to clobber a file something else wrote in the meantime.
-    payload = json.dumps({
+    replaced = _overlapping_pending(conn, {norm}) if supersede else []
+    body = {
         "rel_path": norm,
         "new_content": new_content,
         "summary": summary,
         "diff": diff,
         "base_hash": None if is_new else _content_hash(original),
-    })
+    }
+    if replaced:
+        body["replaces"] = replaced
+    payload = json.dumps(body)
 
     cur = conn.execute(
         """
@@ -468,11 +513,12 @@ def propose_edit(
         """,
         (payload,),
     )
-    conn.commit()
     event_id = cur.lastrowid
+    _void(conn, [r["event_id"] for r in replaced])
+    conn.commit()
 
     logger.info("Proposed edit event_id=%d for %s", event_id, norm)
-    return {
+    result = {
         "event_id": event_id,
         "diff": diff,
         "rel_path": norm,
@@ -480,6 +526,9 @@ def propose_edit(
         "is_new": is_new,
         "op": "write",
     }
+    if replaced:
+        result["replaces"] = replaced
+    return result
 
 
 def apply_edit(event_id: int, conn: sqlite3.Connection) -> str:
@@ -491,7 +540,7 @@ def apply_edit(event_id: int, conn: sqlite3.Connection) -> str:
     (a ValueError subclass) if the file changed on disk since it was proposed.
     """
     row = conn.execute(
-        "SELECT diff FROM ai_events WHERE id = ? AND event_type = 'md_edit' AND accepted IS NULL",
+        "SELECT diff FROM ai_events WHERE id = ? AND event_type = 'md_edit' AND accepted IS NULL AND voided = 0",
         (event_id,),
     ).fetchone()
     if not row:
@@ -527,8 +576,9 @@ def apply_edit(event_id: int, conn: sqlite3.Connection) -> str:
             current_hash = None if current is None else _content_hash(current)
             if current_hash != payload["base_hash"]:
                 raise EditConflict(
-                    f"{norm} changed on disk after this edit was proposed — "
-                    "discard it and ask again so the diff is computed against the current file"
+                    f"{norm} changed on disk after this edit was proposed (another approved change or a "
+                    "background job edited it). Discard this card and ask the AI to redo it against the "
+                    "current file."
                 )
 
         os.makedirs(os.path.dirname(abs_path), exist_ok=True)
@@ -588,6 +638,7 @@ def propose_move(
     dst_rel: str,
     summary: str,
     conn: sqlite3.Connection,
+    supersede: bool = False,
 ) -> dict:
     """
     Validate + dry-run an AI-proposed move: relocate/rename one corpus file.
@@ -612,24 +663,28 @@ def propose_move(
 
     diff = f"rename {src_norm} => {dst_norm}\n--- a/{src_norm}\n+++ b/{dst_norm}"
 
-    payload = json.dumps({
+    replaced = _overlapping_pending(conn, {src_norm, dst_norm}) if supersede else []
+    body = {
         "op": "move",
         "src_rel": src_norm,
         "dst_rel": dst_norm,
         "summary": summary,
         "diff": diff,
         "src_base_hash": _content_hash(content),
-    })
+    }
+    if replaced:
+        body["replaces"] = replaced
 
     cur = conn.execute(
         "INSERT INTO ai_events (event_type, diff) VALUES ('md_move', ?)",
-        (payload,),
+        (json.dumps(body),),
     )
-    conn.commit()
     event_id = cur.lastrowid
+    _void(conn, [r["event_id"] for r in replaced])
+    conn.commit()
 
     logger.info("Proposed move event_id=%d for %s -> %s", event_id, src_norm, dst_norm)
-    return {
+    result = {
         "event_id": event_id,
         "diff": diff,
         "src_path": src_norm,
@@ -637,13 +692,16 @@ def propose_move(
         "summary": summary,
         "op": "move",
     }
+    if replaced:
+        result["replaces"] = replaced
+    return result
 
 
 def apply_move(event_id: int, conn: sqlite3.Connection) -> str:
     """Apply a pending move via `git mv` (one atomic commit — no in-between
     state where the file exists at neither, or both, paths)."""
     row = conn.execute(
-        "SELECT diff FROM ai_events WHERE id = ? AND event_type = 'md_move' AND accepted IS NULL",
+        "SELECT diff FROM ai_events WHERE id = ? AND event_type = 'md_move' AND accepted IS NULL AND voided = 0",
         (event_id,),
     ).fetchone()
     if not row:
@@ -702,6 +760,7 @@ def propose_delete(
     rel_path: str,
     summary: str,
     conn: sqlite3.Connection,
+    supersede: bool = False,
 ) -> dict:
     """
     Validate + dry-run an AI-proposed delete. The diff is a plain
@@ -720,35 +779,42 @@ def propose_delete(
 
     diff = compute_diff(current, "", norm)
 
-    payload = json.dumps({
+    replaced = _overlapping_pending(conn, {norm}) if supersede else []
+    body = {
         "op": "delete",
         "rel_path": norm,
         "summary": summary,
         "diff": diff,
         "base_hash": _content_hash(current),
-    })
+    }
+    if replaced:
+        body["replaces"] = replaced
 
     cur = conn.execute(
         "INSERT INTO ai_events (event_type, diff) VALUES ('md_delete', ?)",
-        (payload,),
+        (json.dumps(body),),
     )
-    conn.commit()
     event_id = cur.lastrowid
+    _void(conn, [r["event_id"] for r in replaced])
+    conn.commit()
 
     logger.info("Proposed delete event_id=%d for %s", event_id, norm)
-    return {
+    result = {
         "event_id": event_id,
         "diff": diff,
         "rel_path": norm,
         "summary": summary,
         "op": "delete",
     }
+    if replaced:
+        result["replaces"] = replaced
+    return result
 
 
 def apply_delete(event_id: int, conn: sqlite3.Connection) -> str:
     """Apply a pending delete via `git rm` + commit."""
     row = conn.execute(
-        "SELECT diff FROM ai_events WHERE id = ? AND event_type = 'md_delete' AND accepted IS NULL",
+        "SELECT diff FROM ai_events WHERE id = ? AND event_type = 'md_delete' AND accepted IS NULL AND voided = 0",
         (event_id,),
     ).fetchone()
     if not row:
@@ -798,7 +864,7 @@ def apply_pending(event_id: int, conn: sqlite3.Connection) -> str:
     """Look up a pending ai_events row and apply it via the matching
     op-specific apply_* function."""
     row = conn.execute(
-        "SELECT event_type FROM ai_events WHERE id = ? AND accepted IS NULL",
+        "SELECT event_type FROM ai_events WHERE id = ? AND accepted IS NULL AND voided = 0",
         (event_id,),
     ).fetchone()
     if not row:

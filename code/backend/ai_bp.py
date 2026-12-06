@@ -376,6 +376,14 @@ def _pending_action(row) -> dict | None:
         action = {"event_id": eid, "op": "write", "rel_path": p.get("rel_path"),
                   "diff": p.get("diff", ""), "summary": summary, "is_new": p.get("base_hash") is None}
     action["warnings"] = action_warnings(action, False)
+    replaces = p.get("replaces") or []
+    if replaces:
+        action["replaces"] = replaces
+        earlier = "; ".join(f'"{r.get("summary", "")}"' for r in replaces)[:300]
+        action["warnings"].append(
+            f"This replaces {len(replaces)} earlier pending proposal(s) for the same file: {earlier}. "
+            "If you wanted both changes, discard this and ask for them as one."
+        )
     if summary.startswith(mcp_tools.CONNECTOR_SUMMARY_PREFIX):
         action["summary"] = summary[len(mcp_tools.CONNECTOR_SUMMARY_PREFIX):]
         action["warnings"].insert(0, _CONNECTOR_WARNING)

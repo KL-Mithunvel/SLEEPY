@@ -334,7 +334,7 @@ def _stage(name: str, args: dict, get_db) -> dict:
     if not staged:
         raise ToolError(out.strip("[]") if out.startswith("[error") else "Could not stage that change.")
     action = staged[0]
-    return {
+    out = {
         "staged": True,
         "event_id": action["event_id"],
         "op": action["op"],
@@ -342,6 +342,11 @@ def _stage(name: str, args: dict, get_db) -> dict:
         "next_step": ("NOT applied yet. Tell the user to open SLEEPY (AI view, 'Pending changes') "
                       "and press Apply to save it, or Discard."),
     }
+    if action.get("replaces"):
+        out["replaced_earlier_proposals"] = [r["summary"] for r in action["replaces"]]
+        out["note"] = ("This replaced your earlier pending proposal(s) for the same file. Make sure this one "
+                       "contains every change the user wants, and tell them the earlier one is gone.")
+    return out
 
 
 def _summary(args: dict) -> str:
