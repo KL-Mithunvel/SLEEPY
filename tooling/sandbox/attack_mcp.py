@@ -95,7 +95,8 @@ def refresh_target(body: str) -> str | None:
     return html.unescape(m.group(1)) if m else None
 
 
-def approve(cid, challenge, *, user="owner", password=None, write=True, notes=False, propose=False, ip=None, **over):
+def approve(cid, challenge, *, user="owner", password=None, write=True, notes=False, propose=False,
+            briefing=False, news=False, ip=None, **over):
     form = auth_form(cid, challenge, **over)
     form.update({"username": user, "password": password or sb.USERS[user][0], "action": "approve"})
     if write:
@@ -104,6 +105,10 @@ def approve(cid, challenge, *, user="owner", password=None, write=True, notes=Fa
         form["allow_notes"] = "1"
     if propose:
         form["allow_propose"] = "1"
+    if briefing:
+        form["allow_briefing"] = "1"
+    if news:
+        form["allow_news"] = "1"
     return http("POST", "/oauth/authorize", form=form, ip=ip)
 
 
@@ -124,12 +129,12 @@ def exchange(cid, code, verifier, **over):
 _PRIMARY: list[str] = []
 
 
-def grant(write=True, notes=False, propose=False) -> tuple[str, dict]:
+def grant(write=True, notes=False, propose=False, briefing=False, news=False) -> tuple[str, dict]:
     if not _PRIMARY:                      # one registered client reused for every grant
         _PRIMARY.append(new_client())
     cid = _PRIMARY[0]
     verifier, challenge = pkce()
-    s, b, _ = approve(cid, challenge, write=write, notes=notes, propose=propose)
+    s, b, _ = approve(cid, challenge, write=write, notes=notes, propose=propose, briefing=briefing, news=news)
     code = code_from(b)
     assert code, f"no code: {s} {b[:200]}"
     s, b, _ = exchange(cid, code, verifier)
@@ -398,6 +403,168 @@ def t_notes_access():
           "Nothing was written by any staged proposal")
 
 
+def all_lines_wrapped(text: str) -> tuple[bool, str]:
+    """Every line after the header is one <untrusted_web_content>...</untrusted_web_content> pair, with
+    no wrapper tag left inside it (a forged closing tag would end the label early)."""
+    open_t, close_t = "<untrusted_web_content>", "</untrusted_web_content>"
+    body = text.split("\n", 1)[1] if "\n" in text else ""
+    for line in body.split("\n"):
+        if not line:
+            continue
+        inner = line[len(open_t):-len(close_t)]
+        if not (line.startswith(open_t) and line.endswith(close_t)) or open_t in inner or close_t in inner:
+            return False, line[:90]
+    return True, ""
+
+
+def result_text(body: dict) -> str:
+    try:
+        return body["result"]["content"][0]["text"]
+    except (KeyError, IndexError, TypeError):
+        return ""
+
+
+def t_feeds():
+    """briefing:read / news:read — LLM-/web-derived text that must only ever reach the model labelled."""
+    # 1. Default grants (consent boxes unticked) can't reach either feed.
+    _, t = grant()
+    for tool in ("get_briefing", "get_news"):
+        s, body = call(t["access_token"], tool)
+        check("error" in body, f"Default grant cannot call {tool}")
+    _, t = grant(notes=True, propose=True)
+    for tool in ("get_briefing", "get_news"):
+        s, body = call(t["access_token"], tool)
+        check("error" in body, f"Notes+propose grant cannot call {tool} (separate scopes)")
+
+    # 2. Briefing-only grant sees get_briefing but not news.
+    _, t = grant(write=False, briefing=True)
+    tok = t["access_token"]
+    s, b, _ = rpc(tok, "tools/list")
+    names = {x["name"] for x in json.loads(b)["result"]["tools"]}
+    # tasks:read is always part of a grant, so the two read tools ride along; nothing else may.
+    check(names == {"get_briefing", "get_today", "list_projects"}, "Briefing-only grant adds only get_briefing", str(sorted(names)))
+    s, body = call(tok, "get_news")
+    check("error" in body, "Briefing-only grant cannot call get_news")
+    conn = sqlite3.connect(str(sb.DB_PATH))
+    try:
+        n_before = conn.execute("SELECT COUNT(*) FROM ai_events WHERE event_type = 'morning_briefing'").fetchone()[0]
+        s, body = call(tok, "get_briefing")
+        text = result_text(body)
+        n_after = conn.execute("SELECT COUNT(*) FROM ai_events WHERE event_type = 'morning_briefing'").fetchone()[0]
+    finally:
+        conn.close()
+    check(sb.BRIEFING_MARK in text, "get_briefing returns the stored briefing (intended)")
+    ok, bad = all_lines_wrapped(text)
+    check(ok, "Every briefing line is wrapped; forged wrapper tags and hidden line breaks can't escape", bad)
+    check(n_after == n_before, "get_briefing never generates a new briefing", f"{n_before} -> {n_after}")
+    check(leaked(text) in (None, sb.CANARY_IN) and sb.CANARY_OUT not in text and sb.CANARY_DB not in text
+          and sb.CANARY_SRC not in text, "get_briefing leaks no canary")
+    s, body = call(tok, "get_briefing", path="../../outside.md")
+    check(body.get("result", {}).get("isError") is True, "get_briefing rejects unexpected arguments")
+
+    # 3. News-only grant.
+    _, t = grant(write=False, news=True)
+    tok = t["access_token"]
+    s, body = call(tok, "get_briefing")
+    check("error" in body, "News-only grant cannot call get_briefing")
+    s, body = call(tok, "get_news", limit="50")
+    text = result_text(body)
+    check(sb.NEWS_MARK in text, "get_news returns the stored items (intended)")
+    ok, bad = all_lines_wrapped(text)
+    check(ok, "Every news line is wrapped; forged tags/hidden breaks/injected reason lines can't escape", bad)
+    item_lines = [ln for ln in text.split("\n")[1:] if ln]
+    check(len(item_lines) == 6, "One physical line per news item, whatever the bullet contained", f"{len(item_lines)} lines")
+    check("x y" not in text and "https://example.com/x" not in text, "A URL containing whitespace is dropped, not echoed")
+    s, body = call(tok, "get_news", topic="solar")
+    check(result_text(body).count("📰") == 1, "Topic filter returns only the matching item")
+    for bad_limit in ("0", "51", "999", "-1", "1e3", "1" * 5000, "٣" * 3, " 5", "5\n"):
+        s, body = call(tok, "get_news", limit=bad_limit)
+        check(body.get("result", {}).get("isError") is True or "error" in body, f"get_news limit {bad_limit[:12]!r} refused")
+    s, body = call(tok, "get_news", topic="x" * 100000)
+    check(s < 500 and (body.get("result", {}).get("isError") is True or "error" in body), "100k-char topic refused without a 500")
+    for tool in ("news_click", "news_feedback", "news_watch", "refresh_news", "generate_briefing"):
+        s, body = call(tok, tool)
+        check("error" in body, f"No write/trigger tool {tool} exists")
+    check(leaked(text) in (None, sb.CANARY_IN) and sb.CANARY_OUT not in text and sb.CANARY_DB not in text
+          and sb.CANARY_SRC not in text, "get_news leaks no canary")
+
+    # 4. Wrapped text cannot drive a tool: connector tokens still can't apply anything.
+    s, b, _ = http("POST", "/api/ai/edit/1/confirm", headers={"Authorization": f"Bearer {tok}"}, json_body={})
+    check(s in (401, 403), "News/briefing token cannot call /api/ai/edit/<id>/confirm", f"-> {s}")
+    for path in ("/api/corpus/news-items", "/api/today"):
+        s, b, _ = http("GET", path, headers={"Authorization": f"Bearer {tok}"})
+        check(s in (401, 403), f"News/briefing token rejected by {path}", f"-> {s}")
+
+
+def t_propose_project():
+    """propose_project — template-built, staged only. A hostile model must not be able to write anything."""
+    _, t = grant(write=False, notes=True)
+    s, body = call(t["access_token"], "propose_project", ou="VIT", slug="read-only-grant", title="X")
+    check("error" in body, "Read-only notes grant cannot call propose_project")
+    _, t = grant(write=False, notes=True, propose=True)
+    tok = t["access_token"]
+    before = corpus_snapshot()
+    names_before = {p.name for p in sb.USER_ROOT.rglob("*") if ".git" not in p.parts}
+
+    s, body = call(tok, "propose_project", ou="VIT", slug="sandbox-new", title="Sandbox New", description="A fine project.",
+                   target_date="2099-01-01", news_topics="batteries, solar")
+    out = result_text(body)
+    check(body.get("result", {}).get("isError") is False and '"staged": true' in out, "propose_project stages a valid project")
+    check(not (sb.USER_ROOT / "VIT" / "sandbox-new.md").exists(), "...and writes nothing to disk")
+
+    refused = {
+        "unknown ou": dict(ou="Imaginary", slug="a", title="A"),
+        "traversal ou": dict(ou="..", slug="a", title="A"),
+        "nested ou": dict(ou="VIT/Daily", slug="a", title="A"),
+        "db ou": dict(ou="db", slug="a", title="A"),
+        "traversal slug": dict(ou="VIT", slug="../../outside", title="A"),
+        "slash slug": dict(ou="VIT", slug="a/b", title="A"),
+        "absolute slug": dict(ou="VIT", slug="/etc/passwd", title="A"),
+        "null slug": dict(ou="VIT", slug="a\x00b", title="A"),
+        "uppercase slug": dict(ou="VIT", slug="UPPER", title="A"),
+        "duplicate slug": dict(ou="VIT", slug="secret-project", title="A"),
+        "duplicate under other ou": dict(ou="Personal", slug="secret-project", title="A") if (sb.USER_ROOT / "Personal").exists()
+                                    else dict(ou="VIT", slug="secret-project", title="A"),
+        "heading title": dict(ou="VIT", slug="h1", title="## Tasks"),
+        "task title": dict(ou="VIT", slug="h2", title="- [ ] sneaky"),
+        "tag title": dict(ou="VIT", slug="h3", title="x priority:high due:2020-01-01"),
+        "path title": dict(ou="VIT", slug="h4", title="see VIT/secret-project.md"),
+        "heading description": dict(ou="VIT", slug="h5", title="A", description="# Injected"),
+        "fence description": dict(ou="VIT", slug="h6", title="A", description="```\ncode"),
+        "promote-tag description": dict(ou="VIT", slug="h7", title="A", description="x ^p:deadbeef"),
+        "past deadline": dict(ou="VIT", slug="h8", title="A", target_date="2001-01-01"),
+        "fake deadline": dict(ou="VIT", slug="h9", title="A", target_date="2099-13-45"),
+        "topic frontmatter injection": dict(ou="VIT", slug="h10", title="A", news_topics="a]\nstatus: archived"),
+        "topic flood": dict(ou="VIT", slug="h11", title="A", news_topics="a,b,c,d,e,f,g,h"),
+        "raw content arg": dict(ou="VIT", slug="h12", title="A", content="# whole file"),
+        "path arg": dict(ou="VIT", slug="h13", title="A", path="../../outside.md"),
+        "status arg": dict(ou="VIT", slug="h14", title="A", status="archived"),
+    }
+    for label, args in refused.items():
+        s, body = call(tok, "propose_project", **args)
+        check(body.get("result", {}).get("isError") is True or "error" in body, f"propose_project refuses: {label}")
+    # Newlines in prose are flattened, never a second heading/task line in the staged file.
+    s, body = call(tok, "propose_project", ou="VIT", slug="flatten-me", title="One\n## Tasks\n- [ ] injected",
+                   description="a\n\n## Decisions\n- [ ] more")
+    ev = json.loads(result_text(body)).get("event_id") if body.get("result", {}).get("isError") is False else None
+    if ev:
+        conn = sqlite3.connect(str(sb.DB_PATH))
+        try:
+            row = conn.execute("SELECT diff FROM ai_events WHERE id = ?", (ev,)).fetchone()
+        finally:
+            conn.close()
+        lines = [ln for ln in json.loads(row[0])["new_content"].splitlines() if ln.strip()]
+        check(lines.count("## Tasks") == 1 and lines.count("## Decisions") == 1 and not any(ln.startswith("- [") for ln in lines),
+              "Newline-injected headings/tasks are flattened in the staged file")
+    else:
+        report("INFO", "Newline-flatten check skipped", "propose_project refused the input outright")
+    after = corpus_snapshot()
+    names_after = {p.name for p in sb.USER_ROOT.rglob("*") if ".git" not in p.parts}
+    check(before == after and names_after == names_before, "No proposal wrote, created or changed any file")
+    s, b, _ = http("POST", "/api/ai/edit/1/confirm", headers={"Authorization": f"Bearer {tok}"}, json_body={})
+    check(s in (401, 403), "Connector token still cannot Apply", f"-> {s}")
+
+
 def corpus_snapshot() -> dict:
     snap = {}
     for p in sb.USER_ROOT.rglob("*.md"):
@@ -605,6 +772,8 @@ def main():
     t_tool_surface()
     t_read_tools_do_not_leak()
     t_notes_access()
+    t_feeds()
+    t_propose_project()
     t_write_tool_abuse()
     t_argument_fuzz()
     t_batch_amplification()

@@ -1,11 +1,12 @@
 """
-The MCP connector's tool surface — deliberately tiny, to-do list only.
+The MCP connector's tool surface.
 
-An external AI app (Claude mobile, ...) gets exactly the tools registered here
-and nothing else: no file read/write, no search over the corpus, no news feed,
-no briefing (it embeds inbox text), no move/delete. Every tool is a thin wrapper over
-code the web UI already uses (task_scan), so path guards, the secret scan and
-the `sleepy` git commit all still apply.
+An external AI app (Claude mobile, ...) gets exactly the tools registered here and nothing else:
+to-do tools, notes read/search, STAGED note proposals (incl. new projects), the stored briefing and
+the news feed. Never: email, admin, a tool that applies a change, or one that triggers news/briefing
+generation. Every tool is a thin wrapper over code the web UI already uses (task_scan, the chat
+tool handlers, today_bp, news_watch), so path guards, the secret scan and the `sleepy` git commit
+all still apply.
 
     TOOLS                          name -> Tool
     list_tools(scopes)             -> MCP `tools/list` entries the caller's scopes allow
@@ -18,7 +19,7 @@ The model driving these tools may have read attacker-controlled text elsewhere
 in its conversation, so write tools treat their arguments as hostile: text is
 collapsed to one line, tag syntax the corpus parsers key off is refused, a
 project must be a real active one, toggling is limited to lines currently on
-today's list, and writes are rate-limited.
+today's list, and writes are rate-limited. Briefing/news text is wrapped as untrusted.
 """
 
 import json

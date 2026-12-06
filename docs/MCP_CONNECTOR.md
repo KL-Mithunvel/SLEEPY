@@ -3,6 +3,22 @@
 *Started 2026-10-26.* Lets an AI app (Claude mobile first; ChatGPT later) work with the
 user's to-do list through a **remote MCP server** at `https://klm.smtw.in/mcp`.
 
+## Update 2026-12-06 — briefing, news and project creation (the connector has now been connected from real Claude and works)
+
+Plan and rationale: `docs/MCP_EXPANSION_PLAN.md`. Three additions, one commit each, each tested before the next:
+
+| Tool | Scope | Does |
+|---|---|---|
+| `get_briefing` | `briefing:read` (own consent tick-box) | Returns the **stored** morning briefing + its generated-at time. Never regenerates (a tool call must not cause an LLM call; the Today page already refreshes a stale one). Because the briefing paraphrases news without the 📰 marker, **every** line is wrapped `<untrusted_web_content>` (`untrusted.wrap_all`, splits on every Python line boundary) |
+| `get_news` | `news:read` (own consent tick-box) | Recent items from `news_seen.json`, newest first; `limit` 1-50 (string arg, default 10), optional `topic` filter. Each item is **rebuilt from parsed fields** onto one physical line (hidden ``/U+2028 flattened, 📰 stripped from fields, URL kept only if plain http(s) without whitespace), then wrapped. No click/feedback/trigger tools exist |
+| `propose_project` | `corpus:propose` | Stages a new `<OU>/<slug>.md` built from the fixed project template; the model supplies only `ou`, `slug`, `title`, optional `description`, `target_date`, `news_topics` and never raw markdown/frontmatter. OU must already exist; slug `[a-z0-9-]` and must not exist under **any** OU or its `Archive/`; title/description are one line that can't start a heading/list/table/fence and can't carry parser tags; `target_date` real ISO, not past; `news_topics` max 5 plain phrases (each is a paid nightly search). Staged only — the user presses Apply; shares the 60/hour write budget (validation failures don't spend it) |
+
+`tasks:read` is always part of a grant, so a briefing-only grant also lists `get_today`/`list_projects`.
+Existing connector grants lack the two new scopes (a refresh can't widen): **remove and re-add the connector in claude.ai** after deploy.
+Still **not reachable:** email, admin, any unconfirmed write, anything that triggers news/briefing generation.
+Tests: `test_mcp_briefing.py`, `test_mcp_news.py`, `test_mcp_project.py` (includes an apply-through-the-web-route end-to-end check).
+Sandbox: `attack_mcp.py` `t_feeds` + `t_propose_project` (hostile briefing/news seeded by `sandbox_env.seed_feeds`) — 234 checks, 0 VULN; `attack_http.py` 27 / 0.
+
 ## Update 2026-11-17 — notes access + grill-me (supersedes "to-do only" below)
 
 The user widened the scope after the first real connect attempt (Claude could see a `SMTW/weather-station.md`
@@ -14,7 +30,7 @@ project existed but could not read it). Two new OAuth scopes, each with its **ow
 | `list_files`, `read_file`, `grep`, `search_corpus` | `corpus:read` | Thin wrappers over the **chat tools' own handlers** (`tools_registry`), so the path guards (inside root, no `db/`/dot-dirs, `.md` only, symlink-safe), grep timeout and untrusted-text labelling are the same code |
 | `propose_write`, `propose_move`, `propose_delete` | `corpus:propose` | **Stage only.** Creates a pending `ai_events` row (secret scan + validation as in chat). The connector cannot apply it: `/api/*` rejects connector tokens and no tool applies. The user presses Apply in the web UI (AI view loads `GET /api/ai/pending` cards, flagged "Proposed by a connected AI app"). Summary carries the `[via connector] ` prefix, which is how the UI recognises the origin. Counts against the 60/hour write budget |
 
-Still **not reachable:** news feed, morning briefing, email, admin, direct (unconfirmed) writes.
+Still **not reachable** (as of this update; see 2026-12-06 above for what changed): email, admin, direct (unconfirmed) writes.
 Trade-off accepted by the user: a read grant puts the whole corpus (incl. `inbox.md`, which holds web-sourced
 news lines) in front of the external app's model, so a prompt-injected app can read and *propose*, never *apply*.
 
@@ -140,7 +156,7 @@ in Claude (it calls `/oauth/revoke`).
 - Not testable here: the real Claude client and the real nginx. First live connect is the final check —
   if Claude reports a redirect URI problem, add that exact callback to `OAUTH_ALLOWED_REDIRECT_URIS`.
 
-## Status — NOT DONE (as of 2026-10-27)
+## Status — historical (as of 2026-10-27; the first real connect has since happened and works, confirmed by the user 2026-12-06)
 
 Server side is deployed and verified; **the connector has never been connected from a real Claude client.**
 Pick up here:
