@@ -63,6 +63,16 @@ def mark_untrusted(text: str) -> str:
     return "\n".join(_wrap(line) if _NEWS_MARKER in line else line for line in text.split("\n"))
 
 
+def wrap_all(text: str) -> str:
+    """
+    Wrap EVERY non-empty line, for text that is derived from web content but
+    carries no 📰 marker (e.g. an LLM-written briefing that paraphrases news).
+    splitlines() breaks on every boundary Python knows, so no line can hide
+    from its own wrapper.
+    """
+    return "\n".join(_wrap(line) for line in (text or "").splitlines() if line.strip())
+
+
 def contains_untrusted(text: str) -> bool:
     return bool(text) and OPEN_TAG in text
 

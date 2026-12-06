@@ -160,11 +160,12 @@ def test_tools_list_is_exactly_the_expected_tools(client, mcp_on):
         "get_today", "list_projects", "add_task", "capture", "toggle_task",
         "list_files", "read_file", "grep", "search_corpus",
         "propose_write", "propose_move", "propose_delete",
+        "get_briefing",
     }
     for t in tools:
         assert t["inputSchema"]["additionalProperties"] is False
         assert t["annotations"]["destructiveHint"] is False
-        assert t["annotations"]["readOnlyHint"] is (t["name"] in {"get_today", "list_projects", "list_files", "read_file", "grep", "search_corpus"})
+        assert t["annotations"]["readOnlyHint"] is (t["name"] in {"get_today", "list_projects", "list_files", "read_file", "grep", "search_corpus", "get_briefing"})
 
 
 def test_read_scope_alone_sees_only_read_tools():
@@ -192,9 +193,11 @@ def test_unknown_tool_is_invalid_params(client, mcp_on):
 
 
 def test_no_direct_write_news_or_briefing_tools_exist():
-    # Notes access was added 2026-11-17 (read + STAGED proposals, see test_mcp_corpus.py). What must
-    # never exist: a tool that writes directly, or exposes news / the briefing (both carry web text).
-    forbidden = {"write_file", "move_file", "delete_file", "search", "news", "get_briefing", "send_email"}
+    # Notes access was added 2026-11-17 (read + STAGED proposals, see test_mcp_corpus.py); the stored
+    # briefing 2026-12-06 (read-only, see test_mcp_briefing.py). What must never exist: a tool that
+    # writes directly, sends email, or triggers news/briefing generation.
+    forbidden = {"write_file", "move_file", "delete_file", "search", "send_email",
+                 "generate_briefing", "refresh_briefing", "news_watch_trigger"}
     assert forbidden.isdisjoint(mcp_tools.TOOLS)
 
 

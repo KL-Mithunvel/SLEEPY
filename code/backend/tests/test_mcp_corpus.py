@@ -47,7 +47,7 @@ def test_call_without_scope_is_unknown_tool():
 def test_connector_cannot_apply_anything():
     names = set(mcp_tools.TOOLS)
     assert names.isdisjoint({"write_file", "move_file", "delete_file", "apply_edit", "confirm_edit",
-                             "send_email", "news", "get_briefing"})
+                             "send_email", "generate_briefing"})
 
 
 # --- reads ----------------------------------------------------------------
