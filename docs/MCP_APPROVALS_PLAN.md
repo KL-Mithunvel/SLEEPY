@@ -1,5 +1,8 @@
 # Approvals — a better review experience for connector changes
 
+**Status 2026-12-06: phases 1-4 built (commits dcec913, bece8c2, dd0bf5d + this one); deploy pending the user's go-ahead.**
+Built as planned, with two refinements: `target_date` (like `news_topics`) also forces review because it starts a nightly LLM plan; and auto-save refuses control characters in paths.
+
 *(planned 2026-12-06 after the user hit two staged proposals where approving one left the other undeliverable)*
 
 ## Problem

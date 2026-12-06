@@ -365,6 +365,8 @@ def _autosave_eligible(rel_path: str, content: str) -> bool:
     """
     import md_editor
     import task_scan
+    if not isinstance(rel_path, str) or any(ord(c) < 32 or ord(c) == 127 for c in rel_path):
+        return False   # NULs / control characters never reach the filesystem checks below
     try:
         norm = md_editor.validate_path(rel_path)
     except ValueError:

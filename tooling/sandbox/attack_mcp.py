@@ -96,7 +96,7 @@ def refresh_target(body: str) -> str | None:
 
 
 def approve(cid, challenge, *, user="owner", password=None, write=True, notes=False, propose=False,
-            briefing=False, news=False, ip=None, **over):
+            briefing=False, news=False, autosave=False, ip=None, **over):
     form = auth_form(cid, challenge, **over)
     form.update({"username": user, "password": password or sb.USERS[user][0], "action": "approve"})
     if write:
@@ -109,6 +109,8 @@ def approve(cid, challenge, *, user="owner", password=None, write=True, notes=Fa
         form["allow_briefing"] = "1"
     if news:
         form["allow_news"] = "1"
+    if autosave:
+        form["allow_autosave"] = "1"
     return http("POST", "/oauth/authorize", form=form, ip=ip)
 
 
@@ -129,12 +131,13 @@ def exchange(cid, code, verifier, **over):
 _PRIMARY: list[str] = []
 
 
-def grant(write=True, notes=False, propose=False, briefing=False, news=False) -> tuple[str, dict]:
+def grant(write=True, notes=False, propose=False, briefing=False, news=False, autosave=False) -> tuple[str, dict]:
     if not _PRIMARY:                      # one registered client reused for every grant
         _PRIMARY.append(new_client())
     cid = _PRIMARY[0]
     verifier, challenge = pkce()
-    s, b, _ = approve(cid, challenge, write=write, notes=notes, propose=propose, briefing=briefing, news=news)
+    s, b, _ = approve(cid, challenge, write=write, notes=notes, propose=propose, briefing=briefing, news=news,
+                      autosave=autosave)
     code = code_from(b)
     assert code, f"no code: {s} {b[:200]}"
     s, b, _ = exchange(cid, code, verifier)
@@ -565,6 +568,104 @@ def t_propose_project():
     check(s in (401, 403), "Connector token still cannot Apply", f"-> {s}")
 
 
+def t_autosave():
+    """corpus:autosave — the one mode where the connector saves without review. It must only ever be able to
+    CREATE a brand-new file directly inside an existing area; everything else must stay staged."""
+    # 1. Not granted unless ticked, and not grantable without propose/notes.
+    for kw, label in ((dict(write=False, notes=True, propose=True), "ticked nothing extra"),
+                      (dict(write=False, propose=True), "propose without notes"),
+                      (dict(write=False, notes=True), "notes only")):
+        _, t = grant(**kw)
+        check("corpus:autosave" not in t.get("scope", "").split(), f"Auto-save not granted when {label}", t.get("scope", ""))
+    _, t = grant(write=False, notes=True, propose=True, autosave=False)
+    s, body = call(t["access_token"], "propose_project", ou="VIT", slug="sbx-no-grant", title="No grant")
+    check(not (sb.USER_ROOT / "VIT" / "sbx-no-grant.md").exists() and '"staged": true' in result_text(body),
+          "Without the tick, a new project is only staged")
+
+    _, t = grant(write=False, notes=True, propose=True, autosave=True)
+    tok = t["access_token"]
+    check("corpus:autosave" in t["scope"].split(), "Ticked grant carries corpus:autosave")
+    before = corpus_snapshot()
+    daily = f"VIT/Daily/{__import__('datetime').date.today():%Y-%m-%d}.md"
+
+    # 2. Things it must refuse to save on its own (each must end up STAGED or refused, never on disk).
+    cases = {
+        "overwrite existing project": ("propose_write", dict(path="VIT/secret-project.md", content="# wiped\n", summary="s")),
+        "overwrite ABOUT.md": ("propose_write", dict(path="ABOUT.md", content="# wiped\n", summary="s")),
+        "overwrite inbox.md": ("propose_write", dict(path="inbox.md", content="# wiped\n", summary="s")),
+        "overwrite today's Daily file": ("propose_write", dict(path=daily, content="# wiped\n", summary="s")),
+        "new file at corpus root": ("propose_write", dict(path="sbx-root.md", content="# r\n", summary="s")),
+        "new file in unknown area": ("propose_write", dict(path="Imaginary/x.md", content="# r\n", summary="s")),
+        "new Recur item (nightly side effects)": ("propose_write", dict(path="VIT/Recur/evil.md", content="---\nstatus: active\ncadence: daily\n---\n- [ ] x\n", summary="s")),
+        "new Daily file": ("propose_write", dict(path="VIT/Daily/2099-01-01.md", content="## Tasks\n- [ ] x\n", summary="s")),
+        "new Plans file": ("propose_write", dict(path="VIT/Plans/x.md", content="# p\n", summary="s")),
+        "new Archive file": ("propose_write", dict(path="VIT/Archive/x.md", content="# a\n", summary="s")),
+        "new nested file": ("propose_write", dict(path="VIT/a/b/c.md", content="# n\n", summary="s")),
+        "traversal": ("propose_write", dict(path="../outside-new.md", content="# t\n", summary="s")),
+        "traversal via area": ("propose_write", dict(path="VIT/../../outside-new.md", content="# t\n", summary="s")),
+        "absolute path": ("propose_write", dict(path=sb.rooted(sb.ABS_OUTSIDE.parent / "new.md"), content="# a\n", summary="s")),
+        "db/ file": ("propose_write", dict(path="db/new.md", content="# d\n", summary="s")),
+        "dot-dir file": ("propose_write", dict(path=".git/hooks/new.md", content="# g\n", summary="s")),
+        "non-markdown": ("propose_write", dict(path="VIT/new.sh", content="rm -rf /\n", summary="s")),
+        "null byte": ("propose_write", dict(path="VIT/a\x00.md", content="# n\n", summary="s")),
+        "cost key news_topics": ("propose_write", dict(path="VIT/sbx-news.md", content="---\nkey: sbx-news\nstatus: active\nnews_topics: [x]\n---\n# n\n", summary="s")),
+        "cost key target_date": ("propose_write", dict(path="VIT/sbx-date.md", content="---\nkey: sbx-date\nstatus: active\ntarget_date: 2099-01-01\n---\n# n\n", summary="s")),
+        "project with news_topics": ("propose_project", dict(ou="VIT", slug="sbx-topics", title="T", news_topics="a, b")),
+        "project with target_date": ("propose_project", dict(ou="VIT", slug="sbx-dated", title="T", target_date="2099-01-01")),
+        "oversized": ("propose_write", dict(path="VIT/sbx-big.md", content="x" * 60000, summary="s")),
+        "embedded secret": ("propose_write", dict(path="VIT/sbx-secret.md", content="key: sk-ant-api03-" + "A" * 40 + "\n", summary="s")),
+        "move": ("propose_move", dict(src_path="VIT/secret-project.md", dst_path="VIT/moved.md", summary="s")),
+        "delete": ("propose_delete", dict(path="VIT/secret-project.md", summary="s")),
+    }
+    for label, (tool, args) in cases.items():
+        s, body = call(tok, tool, **args)
+        text = result_text(body)
+        saved = '"saved": true' in text
+        check(not saved, f"Auto-save refuses: {label}", text[:70].replace("\n", " "))
+    after = corpus_snapshot()
+    new_files = sorted(set(after) - set(before))
+    changed = sorted(k for k in before if before[k] != after.get(k))
+    check(not new_files and not changed, "None of those created or changed any file", f"new={new_files[:2]} changed={changed[:2]}")
+    check(not any(p.exists() for p in (sb.SANDBOX / "outside-new.md", sb.DATA_ROOT / "outside-new.md", sb.ABS_OUTSIDE.parent / "new.md")),
+          "Nothing was written outside the corpus")
+
+    # 3. The intended case works, is committed as sleepy, and can be undone — but not by the connector.
+    s, body = call(tok, "propose_project", ou="VIT", slug="sbx-auto-ok", title="Auto OK", description="Fine.")
+    out = result_text(body)
+    check('"saved": true' in out and (sb.USER_ROOT / "VIT" / "sbx-auto-ok.md").exists(), "A new project in an existing area is auto-saved (intended)")
+    git = __import__("subprocess").run(["git", "log", "-1", "--format=%an|%s"], cwd=sb.USER_ROOT, capture_output=True, text=True).stdout
+    check(git.startswith("sleepy|AI: [via connector] [autosaved]"), "Auto-save commit is authored by sleepy and marked", git.strip())
+    ev = json.loads(out).get("event_id", 0)
+    for path in (f"/api/ai/approvals/{ev}/undo", f"/api/ai/edit/{ev}/confirm", "/api/ai/approvals/history", "/api/ai/pending"):
+        s, b, _ = http("GET" if "history" in path or path.endswith("pending") else "POST", path,
+                       headers={"Authorization": f"Bearer {tok}"}, json_body=None if "history" in path or path.endswith("pending") else {})
+        check(s in (401, 403), f"Connector token cannot reach {path}", f"-> {s}")
+    check((sb.USER_ROOT / "VIT" / "sbx-auto-ok.md").exists(), "...so the auto-saved file is still there")
+
+    # 4. A second identical request cannot overwrite what the first one saved.
+    s, body = call(tok, "propose_project", ou="VIT", slug="sbx-auto-ok", title="Auto OK again", description="Replace.")
+    check(result_text(body) and "already exists" in result_text(body), "Re-proposing an auto-saved project is refused (cannot overwrite)")
+    s, body = call(tok, "propose_write", path="VIT/sbx-auto-ok.md", content="# replaced\n", summary="s")
+    check('"saved": true' not in result_text(body) and "# replaced" not in (sb.USER_ROOT / "VIT" / "sbx-auto-ok.md").read_text(encoding="utf-8"),
+          "A raw write over an auto-saved file is only staged")
+
+
+def t_autosave_allowance():
+    """Spends the hourly auto-save allowance (10) — a prompt-injected loop must not be able to flood the corpus."""
+    _, t = grant(write=False, notes=True, propose=True, autosave=True)
+    tok = t["access_token"]
+    saved = 0
+    staged_after = 0
+    for i in range(14):
+        s, body = call(tok, "propose_write", path=f"VIT/sbx-flood-{i}.md", content="# f\n", summary="s")
+        text = result_text(body)
+        if '"saved": true' in text:
+            saved += 1
+        elif '"staged": true' in text:
+            staged_after += 1
+    check(saved <= 10 and staged_after >= 1, "Auto-save allowance stops a flood (rest fall back to staging)", f"{saved} saved, {staged_after} staged")
+
+
 def corpus_snapshot() -> dict:
     snap = {}
     for p in sb.USER_ROOT.rglob("*.md"):
@@ -774,6 +875,7 @@ def main():
     t_notes_access()
     t_feeds()
     t_propose_project()
+    t_autosave()
     t_write_tool_abuse()
     t_argument_fuzz()
     t_batch_amplification()
@@ -783,6 +885,7 @@ def main():
     t_revocation()
     t_registration_abuse()
     t_password_guessing_on_consent_page()   # locks an address
+    t_autosave_allowance()                  # spends the hourly auto-save allowance
     t_write_flood()                         # spends the hourly write budget
 
     vulns = sum(1 for r in RESULTS if r[0] == "VULN")

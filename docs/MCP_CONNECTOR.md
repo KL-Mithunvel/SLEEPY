@@ -3,6 +3,27 @@
 *Started 2026-10-26.* Lets an AI app (Claude mobile first; ChatGPT later) work with the
 user's to-do list through a **remote MCP server** at `https://klm.smtw.in/mcp`.
 
+## Update 2026-12-06 (later) — Approvals tab, one proposal per file, opt-in auto-save
+
+Plan: `docs/MCP_APPROVALS_PLAN.md`. Triggered by two staged proposals where approving one made the other undeliverable
+(each proposal stores the hash of the file it was computed against, so a second proposal on the same file goes stale).
+
+- **One pending proposal per file.** A newly *staged* proposal (chat or connector) retires older pending ones touching the
+  same path (`voided=1`, never deleted; a move also covers its destination). The new card and the tool result say it
+  replaced an earlier one. Direct writers (task toggle, capture, nightly jobs) never cancel a pending review.
+  A voided proposal cannot be applied. A conflict from anything else (nightly job, toggle) still returns 409 with a plain explanation.
+- **Approvals tab** (`/approvals`): sidebar/mobile-nav entry with a count badge (refreshed on load, every minute, on focus),
+  diff cards, Approve / Discard, "Approve all" (never includes deletes), recently-settled history
+  (applied / discarded / replaced). The AI chat view just links to it.
+- **Opt-in auto-save** (`corpus:autosave`, own consent tick, **off by default**, requires propose+read). With it, a new
+  file/project saves immediately — but only if it does not exist, sits directly in an existing area, is <=50k chars and has no
+  `news_topics`/`target_date` (they start paid nightly jobs). Existing files, root/subfolder paths, moves and deletes always
+  stay staged. 10 auto-saves/hour, then staging. Commit message carries `[autosaved]`; history shows "Auto-saved" with **Undo**
+  (git rm, only while the file is exactly as saved). Dev bypass never grants it. Tools tell the model when something was saved
+  vs staged; `initialize.instructions` warns it to confirm area/name with the user first.
+- Tests: `test_proposal_supersede.py`, `test_approvals_api.py`, `test_autosave.py`. Sandbox `t_autosave` + `t_autosave_allowance`
+  (277 checks, 0 VULN). Existing grants lack `corpus:autosave`; re-add the connector and tick it to use it.
+
 ## Update 2026-12-06 — briefing, news and project creation (the connector has now been connected from real Claude and works)
 
 Plan and rationale: `docs/MCP_EXPANSION_PLAN.md`. Three additions, one commit each, each tested before the next:

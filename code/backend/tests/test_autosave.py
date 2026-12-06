@@ -153,6 +153,14 @@ def test_ineligible_paths_stay_staged(client, corpus, path):
     assert not (corpus / path).exists() or path in ("VIT/magnet.md", "ABOUT.md")
 
 
+@pytest.mark.parametrize("path", ["VIT/a\x00b.md", "VIT/a\nb.md", "VIT/a\x1bb.md", "VIT/a\x7fb.md"])
+def test_control_characters_in_the_path_are_never_autosaved(client, corpus, path):
+    tok = token_with(client)["access_token"]
+    text, _ = call(client, tok, "propose_write", path=path, content="# c\n", summary="s")
+    assert '"saved": true' not in text
+    assert not mcp_tools._autosave_eligible(path, "# c\n")
+
+
 def test_existing_file_is_never_overwritten(client, corpus):
     before = (corpus / "VIT" / "magnet.md").read_text(encoding="utf-8")
     tok = token_with(client)["access_token"]
