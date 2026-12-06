@@ -1,14 +1,32 @@
 <script setup>
+import { onMounted, onBeforeUnmount } from 'vue'
 import { RouterLink, useLink } from 'vue-router'
 import { useAuthStore } from '../../stores/auth.js'
+import { useApprovalsStore } from '../../stores/approvals.js'
 
 const auth = useAuthStore()
+const approvals = useApprovalsStore()
+
+// Keep the Approvals badge honest: on load, every minute, and whenever the tab regains focus.
+let timer = null
+const refreshBadge = () => { if (auth.user?.permissions?.includes('ai:edit_md')) approvals.refresh() }
+const onVisible = () => { if (document.visibilityState === 'visible') refreshBadge() }
+onMounted(() => {
+  refreshBadge()
+  timer = setInterval(refreshBadge, 60000)
+  document.addEventListener('visibilitychange', onVisible)
+})
+onBeforeUnmount(() => {
+  clearInterval(timer)
+  document.removeEventListener('visibilitychange', onVisible)
+})
 
 const navItems = [
   { to: '/today',    label: 'Today',     icon: 'bi-calendar-check', perm: 'logs:read'    },
   { to: '/projects', label: 'Projects',  icon: 'bi-folder2-open',   perm: 'projects:read' },
   { to: '/logs',     label: 'Logs',      icon: 'bi-journal-text',   perm: 'logs:read'    },
   { to: '/ai',             label: 'Assistant',    icon: 'bi-stars',            perm: 'ai:suggest'        },
+  { to: '/approvals',       label: 'Approvals',    icon: 'bi-patch-check',      perm: 'ai:edit_md', badge: true },
   { to: '/integrations',   label: 'Integrations', icon: 'bi-plug-fill',        perm: 'integrations:send' },
   { to: '/admin',          label: 'Admin',        icon: 'bi-shield-lock',      perm: 'admin:security'    },
 ]
@@ -37,6 +55,7 @@ function canSee(perm) {
           >
             <i :class="item.icon"></i>
             <span>{{ item.label }}</span>
+            <span v-if="item.badge && approvals.count" class="nav-badge" :aria-label="`${approvals.count} waiting`">{{ approvals.count }}</span>
           </RouterLink>
         </li>
       </ul>
@@ -53,3 +72,22 @@ function canSee(perm) {
     </div>
   </aside>
 </template>
+
+<style scoped>
+.nav-badge {
+  margin-left: auto;
+  min-width: 1.25rem;
+  padding: 0 0.35rem;
+  border-radius: 999px;
+  background: #fbbf24;
+  color: #1a1a1a;
+  font-size: 0.7rem;
+  font-weight: 700;
+  line-height: 1.25rem;
+  text-align: center;
+}
+@media (max-width: 1024px) {
+  .nav-badge { position: absolute; top: 2px; right: 22%; margin: 0; }
+  .nav-link { position: relative; }
+}
+</style>

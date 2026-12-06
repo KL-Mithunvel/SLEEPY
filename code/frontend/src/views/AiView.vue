@@ -1,16 +1,20 @@
 <script setup>
 import { ref, nextTick, watch, onMounted } from 'vue'
+import { RouterLink } from 'vue-router'
 import { useAiStore } from '../stores/ai.js'
+import { useApprovalsStore } from '../stores/approvals.js'
 import { renderMd } from '../mdRender.js'
 import EditWarnings from '../components/EditWarnings.vue'
 
 const ai = useAiStore()
+const approvals = useApprovalsStore()
 const messagesEl = ref(null)
 const inputEl = ref(null)
 const ownAnswers = ref({})  // message index -> typed "my own answer" text
 
-// Changes a connected app (e.g. Claude on the phone) staged for approval.
-onMounted(() => ai.loadPending())
+// Changes staged by a connected app (e.g. Claude on the phone) are reviewed in the Approvals tab,
+// not here, so there is exactly one place to approve them; this view only links to it.
+onMounted(() => approvals.refresh())
 
 function scrollToBottom() {
   nextTick(() => {
@@ -95,6 +99,10 @@ function toolLabel(name) {
         <i class="bi bi-trash me-1"></i>Clear
       </button>
     </div>
+
+    <RouterLink v-if="approvals.count" to="/approvals" class="approvals-link">
+      <i class="bi bi-patch-check me-1"></i>{{ approvals.count }} change{{ approvals.count === 1 ? '' : 's' }} waiting for your approval — review
+    </RouterLink>
 
     <!-- Messages -->
     <div ref="messagesEl" class="ai-messages">
@@ -297,6 +305,15 @@ function toolLabel(name) {
 </template>
 
 <style scoped>
+.approvals-link {
+  display: block;
+  padding: 0.5rem 1rem;
+  font-size: 0.8rem;
+  color: #fbbf24;
+  background: rgba(251, 191, 36, 0.08);
+  border-bottom: 1px solid rgba(251, 191, 36, 0.25);
+  text-decoration: none;
+}
 .ai-view {
   display: flex;
   flex-direction: column;

@@ -386,6 +386,7 @@ def _pending_action(row) -> dict | None:
         )
     if summary.startswith(mcp_tools.CONNECTOR_SUMMARY_PREFIX):
         action["summary"] = summary[len(mcp_tools.CONNECTOR_SUMMARY_PREFIX):]
+        action["via_connector"] = True
         action["warnings"].insert(0, _CONNECTOR_WARNING)
     return action
 
@@ -405,6 +406,42 @@ def pending_edits():
         (f"-{_PENDING_MAX_AGE_DAYS} days",),
     ).fetchall()
     return jsonify({"pending": [a for a in map(_pending_action, rows) if a]})
+
+
+_HISTORY_LIMIT = 15
+
+
+@ai_bp.get("/api/ai/approvals/history")
+@require_perm("ai:edit_md")
+def approvals_history():
+    """Recently settled proposals (applied / discarded / replaced by a newer one) for the Approvals tab."""
+    rows = _db().execute(
+        """
+        SELECT id, event_type, diff, accepted, voided, created_at FROM ai_events
+        WHERE event_type IN ('md_edit', 'md_move', 'md_delete')
+          AND (accepted IS NOT NULL OR voided = 1)
+          AND created_at >= datetime('now', 'localtime', ?)
+        ORDER BY id DESC LIMIT ?
+        """,
+        (f"-{_PENDING_MAX_AGE_DAYS} days", _HISTORY_LIMIT),
+    ).fetchall()
+    items = []
+    for row in rows:
+        try:
+            p = json.loads(row["diff"])
+        except (TypeError, ValueError):
+            continue
+        op = {"md_move": "move", "md_delete": "delete"}.get(row["event_type"], "write")
+        summary = str(p.get("summary", ""))
+        if summary.startswith(mcp_tools.CONNECTOR_SUMMARY_PREFIX):
+            summary = summary[len(mcp_tools.CONNECTOR_SUMMARY_PREFIX):]
+        items.append({
+            "event_id": row["id"], "op": op, "summary": summary,
+            "path": p.get("rel_path") or f"{p.get('src_rel')} -> {p.get('dst_rel')}",
+            "status": "applied" if row["accepted"] == 1 else "discarded" if row["accepted"] == 0 else "replaced",
+            "at": row["created_at"],
+        })
+    return jsonify({"history": items})
 
 
 @ai_bp.post("/api/ai/edit/<int:event_id>/confirm")

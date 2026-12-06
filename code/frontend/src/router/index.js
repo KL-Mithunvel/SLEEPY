@@ -7,6 +7,7 @@ const routes = [
   { path: '/projects', component: () => import('../views/ProjectsView.vue'),              meta: { title: 'Projects',  perm: 'projects:read' } },
   { path: '/logs',     component: () => import('../views/LogsView.vue'),                  meta: { title: 'Logs',      perm: 'logs:read'    } },
   { path: '/ai',             component: () => import('../views/AiView.vue'),             meta: { title: 'Assistant',    perm: 'ai:suggest'        } },
+  { path: '/approvals',      component: () => import('../views/ApprovalsView.vue'),      meta: { title: 'Approvals',    perm: 'ai:edit_md'         } },
   { path: '/integrations',   component: () => import('../views/IntegrationsView.vue'),   meta: { title: 'Integrations', perm: 'integrations:send'  } },
   { path: '/admin',          component: () => import('../views/AdminView.vue'),          meta: { title: 'Admin',        perm: 'admin:security'     } },
 ]

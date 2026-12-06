@@ -339,8 +339,8 @@ def _stage(name: str, args: dict, get_db) -> dict:
         "event_id": action["event_id"],
         "op": action["op"],
         "path": action.get("rel_path") or f"{action.get('src_path')} -> {action.get('dst_path')}",
-        "next_step": ("NOT applied yet. Tell the user to open SLEEPY (AI view, 'Pending changes') "
-                      "and press Apply to save it, or Discard."),
+        "next_step": ("NOT applied yet. Tell the user to open the Approvals tab in SLEEPY "
+                      "and press Approve to save it, or Discard."),
     }
     if action.get("replaces"):
         out["replaced_earlier_proposals"] = [r["summary"] for r in action["replaces"]]
